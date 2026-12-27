@@ -1,135 +1,79 @@
-# Projet FAO
+# Valeur verte dans le cloud : AWS S3 et BigQuery
 
-Ce projet prépare un jeu de données FAO pour l'analyse de la disponibilité alimentaire et de la sous-nutrition en France.
+Combien vaut le m² dans chaque commune des Pays de la Loire, et comment ce prix évolue-t-il ?
 
-## Objectif
-- Diagnostiquer les fichiers FAO français
-- Nettoyer les anomalies et convertir les valeurs numériques
-- Construire un dataset global cohérent
-- Calculer des indicateurs alimentaires et le taux de sous-nutrition
+Ce projet reprend les ventes immobilières publiques (DVF, juillet 2021 à décembre 2025) de mon projet
+[VALEUR_VERTE_PDL](https://github.com/pat-pajero85/VALEUR_VERTE_PDL), calculées avec pandas sur mon PC,
+et les fait passer par une chaîne de traitement dans le cloud.
 
-## Contenu du projet
-- `data/` : sources CSV FAO
-  - `fr_vegetaux.csv`
-  - `fr_animaux.csv`
-  - `fr_cereales.csv`
-  - `fr_population.csv`
-  - `fr_sousalimentation.csv`
-  - `global_fao_dataset.csv` : sortie générée
-- `dataset_global_propre.py` : script de construction du dataset global
-- `profiler.py` : classes `DataProfiler` et `ProfileurFAO` pour profilage des données
-- `test_profiler.py` : script d'exemple et de vérification du profiler
-- `notebooks/` : notebooks de diagnostic, analyse exploratoire et modélisation
-- `requirements.txt` : dépendances Python
+*Projet personnel de portfolio. Patrick MWANIA MAZEMBE, data analyst.*
 
-## Installation
-1. Activer l'environnement Python
-2. Installer les dépendances :
+## La chaîne
+
+```
+data.gouv.fr  ->  PC  ->  AWS S3  ->  BigQuery (tables brutes)  ->  BigQuery (SQL)  ->  contrôle
+ 25 fichiers             stockage     tout en texte                ventes nettoyées     avec le
+ .csv.gz                 privé        1 table par fichier          prix médians         premier projet
+```
+
+| Étape | Fichier | Ce qu'il fait |
+|---|---|---|
+| 1 | `src/etape1_telecharger.py` | Télécharge 5 départements x 5 années |
+| 2 | `src/etape2_s3.py` | Dépose les fichiers dans un bucket S3 privé, sans renvoyer ceux qui y sont déjà |
+| 3 | `src/etape3_bigquery.py` | Lit S3 et charge une table brute par fichier |
+| 4 | `src/etape4_sql.py` et `sql/` | Nettoie les ventes et calcule les prix médians en SQL |
+| Contrôle | `src/controle.py` | Compare avec les résultats du premier projet |
+
+## Résultats
+
+- **1 317 534 lignes brutes** chargées dans BigQuery, dans 25 tables.
+- **246 453 ventes** après nettoyage, soit exactement le même nombre que dans mon premier projet.
+- **60 lignes de contrôle sur 60 identiques** : le SQL dans BigQuery retrouve les résultats calculés avec pandas.
+
+Prix médian au m² entre 2022 et 2025 (`sql/04_evolution_2022_2025.sql`) :
+
+| Territoire | Appartements 2022 → 2025 | Évolution | Maisons 2022 → 2025 | Évolution |
+|---|---|---|---|---|
+| Loire-Atlantique (44) | 3 672 € → 3 309 € | -9,9 % | 3 152 € → 2 871 € | -8,9 % |
+| Maine-et-Loire (49) | 2 832 € → 2 791 € | -1,4 % | 2 064 € → 2 052 € | -0,6 % |
+| Mayenne (53) | 1 877 € → 1 963 € | +4,6 % | 1 445 € → 1 509 € | +4,4 % |
+| Sarthe (72) | 1 797 € → 1 859 € | +3,5 % | 1 605 € → 1 613 € | +0,5 % |
+| Vendée (85) | 3 271 € → 3 319 € | +1,5 % | 2 391 € → 2 353 € | -1,6 % |
+| Pays de la Loire | 3 229 € → 3 026 € | -6,3 % | 2 235 € → 2 195 € | -1,8 % |
+
+La Loire-Atlantique, la plus chère au départ, est celle qui baisse le plus. La Mayenne progresse le plus,
+pour les appartements comme pour les maisons.
+
+## Choix techniques
+
+- **Tables brutes en texte.** Les types sont convertis en SQL avec `SAFE_CAST` : une valeur illisible devient
+  vide au lieu de bloquer le chargement.
+- **Une table par fichier.** Je peux recharger un seul département sans toucher aux autres.
+- **Droits minimaux.** L'utilisateur AWS du projet ne peut agir que sur le dossier `dvf/` de ce bucket
+  (`aws/politique_iam.json`).
+- **Pas de table partitionnée par date.** En mode gratuit, BigQuery efface les partitions au bout de 60 jours.
+- **Données personnelles.** Seuls des résultats agrégés sont publiés. Une commune de moins de 10 ventes dans
+  l'année n'apparaît pas.
+
+## Lancer le projet
 
 ```bash
+python -m venv mon_env
+source mon_env/Scripts/activate      # Git Bash sous Windows
 pip install -r requirements.txt
+cp .env.example .env                 # puis remplir .env
+python -m pytest -q
+python -m src.etape1_telecharger
+python -m src.etape2_s3
+python -m src.etape3_bigquery
+python -m src.etape4_sql
+python -m src.controle
 ```
 
-## Utilisation
-### Générer le dataset global
-Lancer le script de construction :
+## Limites
 
-```bash
-python dataset_global_propre.py
-```
-
-La sortie est enregistrée dans :
-- `data/global_fao_dataset.csv`
-
-### Profiler les données FAO
-Exécuter un exemple de vérification :
-
-```bash
-python test_profiler.py
-```
-
-Ce script utilise `ProfileurFAO` pour afficher :
-- valeurs manquantes
-- couverture géographique
-
-### Analyser avec les notebooks
-- `notebooks/J1_diagnostic.ipynb` : diagnostic initial
-- `notebooks/J2_analyse exploratoire et corrélations.ipynb` : analyse des relations
-- `notebooks/J3_Modélisation_régression.ipynb` : modélisation et régression
-
-## Nettoyage et construction des données
-### Principales étapes
-- chargement des fichiers CSV
-- conversion de `Valeur` en type numérique
-- traitement des valeurs négatives invalides
-- sélection de la période de sous-alimentation `20162018`
-- calcul des calories par personne à partir des données végétales et animales
-- intégration de la population
-- jointure finale sur `Code zone` et `Zone`
-
-### Règles de traitement
-- Les valeurs négatives sur certains indicateurs sont remplacées par `NaN`
-- L'agrégation calorique est réalisée pour `Disponibilité alimentaire (kcal/personne/jour)`
-- Le dataset final conserve uniquement les zones présentes dans toutes les sources jointes
-
-## Résultat attendu
-Le dataset global produit contient au moins les colonnes suivantes :
-- `Code zone`
-- `Zone`
-- `Kcal_veg`
-- `Kcal_anim`
-- `Kcal_total_kcal_per_capita_per_day`
-- `Population_milliers`
-- `Population_millions`
-- `Sous_alimentation_millions`
-- `Taux_sous_nutrition_pct`
-
-## Dépendances
-- pandas
-- numpy
-- matplotlib
-- scikit-learn
-- scipy
-- joblib
-- pillow
-
-## Prochaines étapes possibles
-- enrichir le dataset avec des variables supplémentaires par zone
-- ajouter des visualisations et un rapport consolidé
-- explorer des modèles de régression ou de classification
-- vérifier les données manquantes et la qualité par période
-
-## Contribuer
-Si tu veux améliorer ce projet :
-- ajouter des tests unitaires pour `dataset_global_propre.py`
-- documenter les anomalies détectées dans les jeux de données
-- étendre le profiler pour analyser les séries temporelles
-- ajouter un script de nettoyage plus complet pour les valeurs manquantes
-
-## Exemples d'utilisation
-1. Construire le dataset global :
-
-```bash
-python dataset_global_propre.py
-```
-
-2. Vérifier le profiler :
-
-```bash
-python test_profiler.py
-```
-
-3. Ouvrir le notebook de diagnostic :
-
-```bash
-jupyter notebook notebooks/J1_diagnostic.ipynb
-```
-
-4. Charger la sortie pour une visualisation rapide :
-
-```python
-import pandas as pd
-
-df = pd.read_csv('data/global_fao_dataset.csv')
-print(df.head())
-```
+- Ces prix sont des médianes brutes : une partie de l'évolution peut venir des types de biens vendus chaque année,
+  et pas seulement des prix.
+- La chaîne se lance à la main : elle n'est pas encore planifiée.
+- Le mode gratuit de BigQuery refuse `INSERT`, `UPDATE` et `DELETE` : chaque table est recréée en entier.
+- DVF est mis à jour par l'administration : un écart avec le premier projet peut venir de là.
